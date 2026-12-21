@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { providersRepo } from '../../../db/repositories/providers.js';
 import { upstreamKeysRepo } from '../../../db/repositories/upstreamKeys.js';
 import { virtualKeysRepo } from '../../../db/repositories/virtualKeys.js';
-import { requestLogsRepo } from '../../../db/repositories/requestLogs.js';
+import { requestLogsRepo, type LogQuery } from '../../../db/repositories/requestLogs.js';
 import { statsRepo } from '../../../db/repositories/stats.js';
 import { measureCapacity } from '../../../core/balancer.js';
 import { usageWindows } from '../../../core/usageWindows.js';
@@ -31,7 +31,12 @@ function chooseBucket(windowMs: number): number {
  * Quiet buckets produce no rows, so they are filled with zeros here. Without
  * this the chart would plot uneven gaps as if they were consecutive.
  */
-function fillBuckets(points: BucketPoint[], from: number, to: number, bucketMs: number): BucketPoint[] {
+function fillBuckets(
+  points: BucketPoint[],
+  from: number,
+  to: number,
+  bucketMs: number,
+): BucketPoint[] {
   const byStart = new Map(points.map((point) => [point.bucketStart, point]));
   const filled: BucketPoint[] = [];
   const first = Math.floor(from / bucketMs) * bucketMs;
@@ -102,7 +107,7 @@ export async function registerInsightRoutes(app: FastifyInstance): Promise<void>
       totals: statsRepo.totals(from, to),
       previousTotals: statsRepo.totals(from - windowMs, from),
       timeseries: fillBuckets(statsRepo.timeseries(from, to, bucketMs), from, to, bucketMs),
-      models: statsRepo.byModel(from, to).slice(0, 8),
+      models: statsRepo.byModel(from, to),
       errors: statsRepo.errorBreakdown(from, to).slice(0, 8),
       live: { requestsPerMinute: liveRequests, tokensPerMinute: liveTokens },
       pool,
@@ -138,16 +143,29 @@ export async function registerInsightRoutes(app: FastifyInstance): Promise<void>
 
   app.get('/api/logs', async (request) => {
     const query = request.query as Record<string, string | undefined>;
-    const rows = requestLogsRepo.query({
+    const to = Date.now(),
+      windowMs = parseWindow(query.window),
+      from = to - windowMs,
+      bucketMs = chooseBucket(windowMs);
+    const filters: LogQuery = {
       limit: query.limit ? Number(query.limit) : 60,
-      before: query.before ? Number(query.before) : undefined,
+
       virtualKeyId: query.virtualKeyId,
       upstreamKeyId: query.upstreamKeyId,
       status: query.status === 'success' || query.status === 'error' ? query.status : undefined,
       model: query.model,
       search: query.search,
+    };
+    const rows = requestLogsRepo.query({
+      ...filters,
+      from: query.window ? from : undefined,
+      before: Number(query.before),
     });
     return {
+      bucketMs,
+      timeseries: query.window
+        ? fillBuckets(statsRepo.timeseries(from, to, bucketMs, filters), from, to, bucketMs)
+        : [],
       logs: rows.map(serializeRequestLog),
       nextCursor: rows.length ? rows.at(-1)!.id : null,
       models: statsRepo.distinctModels(),

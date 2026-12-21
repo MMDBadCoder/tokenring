@@ -67,7 +67,7 @@ function statusBadge(key: UpstreamKey) {
   if (!key.enabled) {
     return <Badge tone="neutral">{key.cooldownReason === 'auth_failed' ? 'Rejected' : 'Disabled'}</Badge>;
   }
-  if (key.live.status === 'cooling') return <Badge tone="serious">Cooling down</Badge>;
+  if (key.live.status === 'cooling') return <Badge tone="serious">⚠ {key.cooldownReason.replaceAll('_', ' ')} · {Math.max(0, Math.ceil((key.cooldownUntil-Date.now())/1000))}s</Badge>;
   if (key.live.status === 'saturated') return <Badge tone="warning">{humanise(key.live.blockedBy ?? 'At limit')}</Badge>;
   return <Badge tone="good">Ready</Badge>;
 }
@@ -243,7 +243,7 @@ export function UpstreamKeys({ onChanged }: { onChanged: () => void }) {
                       </td>
                       <td>
                         {statusBadge(key)}
-                        {key.lastError && !key.enabled && (
+                        {key.lastError && (!key.enabled || key.live.status === "cooling") && (
                           <div className="row-sub truncate" style={{ maxWidth: 220 }} title={key.lastError}>
                             {key.lastError}
                           </div>

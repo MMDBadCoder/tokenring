@@ -1,3 +1,5 @@
+import { TimeseriesChart } from '../components/TimeseriesChart';
+import { useWindowRange, WINDOW_OPTIONS, type WindowValue } from '../lib/useWindow';
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../lib/api';
@@ -22,6 +24,7 @@ function statusBadge(log: RequestLog) {
 const PAGE_SIZE = 60;
 
 export function Activity() {
+  const [range, setRange] = useWindowRange();
   const [params, setParams] = useSearchParams();
   const [status, setStatus] = useState<StatusFilter>(
     (params.get('status') as StatusFilter) || 'all',
@@ -49,11 +52,12 @@ export function Activity() {
     // A changed filter invalidates every cursor computed under the old one.
     setPageIndex(0);
     setCursorStack([undefined]);
-  }, [status, model, virtualKeyId, upstreamKeyId, setParams]);
+  }, [range, search, status, model, virtualKeyId, upstreamKeyId, setParams]);
 
   const logs = useResource(
     () =>
       api.logs({
+        window: range,
         limit: PAGE_SIZE,
         before: cursorStack[pageIndex],
         status: status === 'all' ? undefined : status,
@@ -62,7 +66,7 @@ export function Activity() {
         upstreamKeyId: upstreamKeyId || undefined,
         search: search || undefined,
       }),
-    [pageIndex, cursorStack, status, model, virtualKeyId, upstreamKeyId, search],
+    [range, pageIndex, cursorStack, status, model, virtualKeyId, upstreamKeyId, search],
     // Polling only makes sense on the live page -- refreshing a historical
     // page on a timer would just replace what the operator is looking at
     // with... the same historical page, for no benefit and a wasted request.
@@ -192,6 +196,40 @@ export function Activity() {
           />
         </div>
 
+        <Segmented<WindowValue>
+          ariaLabel="Activity window"
+          value={range}
+          options={[...WINDOW_OPTIONS]}
+          onChange={setRange}
+        />
+        <div className="grid grid-halves page-section" style={{ marginBottom: 20 }}>
+          {logs.data &&
+            (['Requests', 'Tokens', 'Average latency (ms)', 'Failures'] as const).map(
+              (label, i) => {
+                const points = logs.data!.timeseries;
+                const fields = ['requests', 'totalTokens', 'avgLatencyMs', 'failed'] as const;
+                return (
+                  <div key={label} className="card card-pad">
+                    <strong>{label}</strong>
+                    <TimeseriesChart
+                      buckets={points.map((p) => p.bucketStart)}
+                      bucketMs={logs.data!.bucketMs}
+                      valueLabel={label}
+                      emptyMessage="No matching usage"
+                      series={[
+                        {
+                          key: label,
+                          label,
+                          color: i === 3 ? 'var(--critical)' : 'var(--series-1)',
+                          values: points.map((p) => p[fields[i]!]),
+                        },
+                      ]}
+                    />
+                  </div>
+                );
+              },
+            )}
+        </div>
         <div className="card">
           {rows.length === 0 ? (
             <EmptyState
@@ -227,7 +265,12 @@ export function Activity() {
                           <span className="muted">—</span>
                         )}
                       </td>
-                      <td className="mono">{log.model || <span className="muted">—</span>}</td>
+                      <td className="mono">
+                        {log.model || '—'}
+                        {log.route.length > 0 && (
+                          <span className="row-sub"> → {log.route.at(-1)}</span>
+                        )}
+                      </td>
                       <td>
                         {upstreamById.get(log.upstreamKeyId ?? '')?.label ?? (
                           <span className="muted">—</span>
@@ -247,7 +290,10 @@ export function Activity() {
                       <td className="num">
                         {log.totalTokens ? full(log.totalTokens) : <span className="muted">—</span>}
                         {log.tokenSource === 'estimated' && (
-                          <span className="muted" title="Estimated — the upstream reported no usage">
+                          <span
+                            className="muted"
+                            title="Estimated — the upstream reported no usage"
+                          >
                             {' '}
                             ≈
                           </span>
@@ -277,7 +323,12 @@ export function Activity() {
               <span className="muted" style={{ fontSize: 13 }}>
                 {pageIndex === 0 ? 'Latest' : `Page ${pageIndex + 1}`}
               </span>
-              <button type="button" className="btn btn-sm" disabled={!hasOlder || logs.loading} onClick={goOlder}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!hasOlder || logs.loading}
+                onClick={goOlder}
+              >
                 {logs.loading && pageIndex > 0 ? 'Loading…' : 'Older →'}
               </button>
             </div>
@@ -317,7 +368,7 @@ export function Activity() {
             )}
 
             <dt>Model</dt>
-            <dd className="mono">{selected.model || '—'}</dd>
+            <dd className="mono">{[selected.model, ...selected.route].join(' → ') || '—'}</dd>
 
             <dt>TokenRing key</dt>
             <dd>{virtualById.get(selected.virtualKeyId ?? '')?.name ?? '—'}</dd>
@@ -332,9 +383,7 @@ export function Activity() {
             <dd className="tnum">
               {full(selected.promptTokens)} in · {full(selected.completionTokens)} out ·{' '}
               {full(selected.totalTokens)} total
-              {selected.tokenSource === 'estimated' && (
-                <span className="muted"> (estimated)</span>
-              )}
+              {selected.tokenSource === 'estimated' && <span className="muted"> (estimated)</span>}
             </dd>
 
             <dt>Latency</dt>

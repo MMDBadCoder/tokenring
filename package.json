@@ -1,6 +1,6 @@
 {
   "name": "tokenring",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "TokenRing — an OpenAI-compatible proxy that load-balances a shared pool of upstream API keys.",
   "type": "module",

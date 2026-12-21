@@ -119,6 +119,7 @@ export function serializeRequestLog(row: RequestLogRow) {
     tokenSource: row.token_source,
     latencyMs: row.latency_ms,
     ttfbMs: row.ttfb_ms,
+    route: JSON.parse(row.route) as string[],
     attempts: row.attempts,
     errorKind: row.error_kind,
     errorMessage: row.error_message,

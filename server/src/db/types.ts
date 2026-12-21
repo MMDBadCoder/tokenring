@@ -67,6 +67,7 @@ export interface RequestLogRow {
   token_source: string;
   latency_ms: number;
   ttfb_ms: number;
+  route: string;
   attempts: number;
   error_kind: string;
   error_message: string;

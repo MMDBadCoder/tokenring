@@ -1,3 +1,4 @@
+import { logFilters, type LogQuery } from './requestLogs.js';
 import { db } from '../database.js';
 
 export interface UsageTotals {
@@ -48,16 +49,18 @@ export const statsRepo = {
     return row ?? { ...EMPTY };
   },
 
-  timeseries(from: number, to: number, bucketMs: number): BucketPoint[] {
+  timeseries(from: number, to: number, bucketMs: number, filters: LogQuery = {}): BucketPoint[] {
+    const { clauses, params } = logFilters(filters);
     return db()
       .prepare(
         `SELECT CAST(created_at / @bucket AS INTEGER) * @bucket AS bucketStart, ${TOTALS_COLUMNS}
          FROM request_logs
          WHERE created_at >= @from AND created_at < @to
+         ${clauses.map((c) => ' AND ' + c).join('')}
          GROUP BY bucketStart
          ORDER BY bucketStart ASC`,
       )
-      .all({ from, to, bucket: bucketMs }) as BucketPoint[];
+      .all({ ...params, from, to, bucket: bucketMs }) as BucketPoint[];
   },
 
   byVirtualKey(from: number, to: number): GroupedUsage[] {

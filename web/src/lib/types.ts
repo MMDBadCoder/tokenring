@@ -90,6 +90,7 @@ export interface RequestLog {
   tokenSource: string;
   latencyMs: number;
   ttfbMs: number;
+  route: string[];
   attempts: number;
   errorKind: string;
   errorMessage: string;
@@ -153,7 +154,7 @@ export interface RuntimeSettings {
   rateLimitCooldownSeconds: number;
   failureCooldownSeconds: number;
   failureThreshold: number;
-  disableOnAuthError: boolean;
+  authCooldownSeconds: number;
   waitForCapacityMs: number;
   injectUsageTracking: boolean;
   estimateMissingTokens: boolean;

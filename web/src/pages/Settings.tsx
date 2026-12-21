@@ -61,6 +61,12 @@ const NUMBER_FIELDS: {
     suffix: 'seconds',
   },
   {
+    key: 'authCooldownSeconds',
+    label: 'Authentication cooldown',
+    help: 'Pause a key after a 401 or 403. Use 1 to 86400 seconds.',
+    suffix: 'seconds',
+  },
+  {
     key: 'failureCooldownSeconds',
     label: 'Failure cooldown',
     help: 'Quarantine after connection errors or 5xx responses.',
@@ -80,11 +86,6 @@ const NUMBER_FIELDS: {
 ];
 
 const TOGGLES: { key: keyof RuntimeSettings; label: string; help: string }[] = [
-  {
-    key: 'disableOnAuthError',
-    label: 'Disable a key when the provider rejects it',
-    help: 'A 401 or 403 means the key is revoked or wrong. Turning this off leaves it in rotation.',
-  },
   {
     key: 'injectUsageTracking',
     label: 'Ask for token counts on streamed replies',

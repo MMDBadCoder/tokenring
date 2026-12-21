@@ -457,7 +457,7 @@ real keys — see the backup note in [§10](#10-everyday-operations).
 | Rate-limit cooldown | `20s` | Quarantine after a `429` that carries no `Retry-After`. |
 | Failure cooldown | `30s` | Quarantine after connection errors or `5xx`. |
 | Failures before quarantine | `3` | How many consecutive failures are tolerated first. |
-| Disable a key when the provider rejects it | on | A `401`/`403` means revoked. |
+| Authentication cooldown | 900s | Pause an upstream key after a 401 or 403. |
 | Ask for token counts on streamed replies | on | Adds `stream_options.include_usage`. Turn off only if a client chokes on the final usage chunk. |
 | Estimate tokens when the provider reports none | on | Approximates from text length; such rows are marked `≈`. |
 | Forward upstream `x-ratelimit-*` headers | off | They describe one pooled key, not the pool, and mislead clients that read them. |
@@ -492,11 +492,9 @@ revoke their key under **TokenRing keys**. Their past usage stays in Activity.
 immediately. Or the **toggle** on the row suspends it without deleting the
 history.
 
-### A key shows "Rejected"
+### A key shows an authentication warning
 
-The provider returned `401`/`403`, meaning that real key is revoked or wrong.
-TokenRing disabled it so it stops wasting attempts. Edit the row, paste the
-replacement into **Replace secret**, and saving re-enables it automatically.
+The provider returned 401 or 403. The toggle stays on during cooldown. TokenRing retries the key when eligible. Check its permissions or replace the secret if failures continue. Turn the toggle off to keep it disabled.
 
 ### A key shows "Cooling down"
 
@@ -569,7 +567,7 @@ curl http://localhost:4000/health
 ```
 
 No authentication needed, so it works as an uptime-monitor target. `upstreamKeys`
-counts the keys currently enabled — if it drops, one has been auto-disabled.
+counts enabled keys, including keys temporarily cooling down.
 
 ---
 

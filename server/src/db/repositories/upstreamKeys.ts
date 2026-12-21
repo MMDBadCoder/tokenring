@@ -108,7 +108,7 @@ export const upstreamKeysRepo = {
       });
 
     // A fresh secret or a manual re-enable clears any quarantine.
-    if (secret || input.enabled === true) upstreamKeysRepo.clearCooldown(id);
+    if (secret || (!existing.enabled && input.enabled === true)) upstreamKeysRepo.clearCooldown(id);
     return upstreamKeysRepo.get(id);
   },
 
@@ -120,14 +120,14 @@ export const upstreamKeysRepo = {
     db().prepare('UPDATE upstream_keys SET last_used_at = ? WHERE id = ?').run(at, id);
   },
 
-  markSuccess(id: string): void {
+  markSuccess(id: string, dispatchedAt: number): void {
     db()
       .prepare(
         `UPDATE upstream_keys
          SET consecutive_failures = 0, cooldown_until = 0, cooldown_reason = ''
-         WHERE id = ?`,
+         WHERE id = ? AND cooldown_until <= ?`,
       )
-      .run(id);
+      .run(id, dispatchedAt);
   },
 
   markFailure(id: string, cooldownUntil: number, reason: string, message: string): void {
@@ -142,20 +142,6 @@ export const upstreamKeysRepo = {
          WHERE id = @id`,
       )
       .run({ id, cooldown_until: cooldownUntil, reason, message: message.slice(0, 500), at: Date.now() });
-  },
-
-  disable(id: string, reason: string, message: string): void {
-    db()
-      .prepare(
-        `UPDATE upstream_keys SET
-           enabled = 0,
-           cooldown_reason = @reason,
-           last_error = @message,
-           last_error_at = @at,
-           updated_at = @at
-         WHERE id = @id`,
-      )
-      .run({ id, reason, message: message.slice(0, 500), at: Date.now() });
   },
 
   clearCooldown(id: string): void {

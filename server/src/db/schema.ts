@@ -96,4 +96,13 @@ export const migrations: { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    id: '002_model_routes',
+    sql: `
+      ALTER TABLE request_logs ADD COLUMN route TEXT NOT NULL DEFAULT '[]';
+      CREATE TABLE model_routes (name TEXT PRIMARY KEY, config TEXT NOT NULL);
+      CREATE TABLE model_health (alias TEXT, provider TEXT, model TEXT, failures INTEGER, until_ms INTEGER,
+        PRIMARY KEY(alias, provider, model), FOREIGN KEY(alias) REFERENCES model_routes(name) ON DELETE CASCADE);
+    `,
+  },
 ];

@@ -22,8 +22,8 @@ export interface RuntimeSettings {
   failureCooldownSeconds: number;
   /** Consecutive failures tolerated before a key is quarantined. */
   failureThreshold: number;
-  /** Disable a key outright when the upstream rejects its credentials. */
-  disableOnAuthError: boolean;
+  /** Seconds to pause a key when the upstream rejects its credentials. */
+  authCooldownSeconds: number;
   /** Hold a request while every key is saturated, instead of returning 429. */
   waitForCapacityMs: number;
   /** Ask the upstream for token counts on streamed responses. */
@@ -43,7 +43,7 @@ export const DEFAULT_SETTINGS: RuntimeSettings = {
   rateLimitCooldownSeconds: 20,
   failureCooldownSeconds: 30,
   failureThreshold: 3,
-  disableOnAuthError: true,
+  authCooldownSeconds: 900,
   waitForCapacityMs: 10_000,
   injectUsageTracking: true,
   estimateMissingTokens: true,

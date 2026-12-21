@@ -38,7 +38,7 @@ capacity — the token-ring topology, applied to API tokens. It is also a keyrin
   anything that is saturated.
 - **Automatic recovery.** A `429` quarantines a key for exactly as long as the
   provider's `Retry-After` says. Connection errors and `5xx` quarantine after a
-  threshold. A `401`/`403` disables the key outright, because that means revoked.
+  threshold. A `401`/`403` pauses the key for the authentication cooldown.
 - **Retries on a different key.** A failed attempt is retried against another
   credential before the client ever sees an error.
 - **Waits instead of failing.** When every key is momentarily saturated, a
@@ -118,6 +118,7 @@ before a request is ever sent.
 | **Overview** | Requests and tokens over time, success rate, live throughput, pool health, and which key is spending what. |
 | **Upstream keys** | The pooled provider keys, their live headroom this minute, and their status — ready, cooling down, at limit, disabled. |
 | **TokenRing keys** | The keys you have issued, their usage and quotas, with rotate and revoke. |
+| **Virtual models** | Order fallback models and configure recovery times. |
 | **Activity** | Every proxied request: which issued key made it, which pooled key served it, tokens, latency, and how many attempts it took. |
 | **Settings** | Balancing strategy, retry and cooldown policy, token accounting, providers, and log retention. |
 
@@ -149,7 +150,7 @@ The environment only covers what must be known before the process starts — see
 | Upstream response deadline | `1200s` | Total time per upstream attempt, including the complete body/stream. `0` disables the deadline. |
 | Rate-limit cooldown | `20s` | Quarantine after a `429` with no `Retry-After`. |
 | Failure cooldown / threshold | `30s` / `3` | Quarantine after repeated connection or `5xx` failures. |
-| Disable on auth error | on | A `401`/`403` means the key is revoked. |
+| Authentication cooldown | 900s | Pause a key after a `401` or `403`. |
 | Ask for token counts on streams | on | Adds `stream_options.include_usage`. |
 | Estimate missing tokens | on | Approximates when the provider reports none; such rows are marked `≈`. |
 | Forward `x-ratelimit-*` headers | off | Those describe one pooled key, not the pool. |
@@ -310,3 +311,34 @@ for deadline, cancellation, persistence, and byte-preservation checks.
 ## Licence
 
 MIT.
+
+## Virtual models and monitoring
+
+In **Virtual models**, choose **New virtual model**, enter a unique public ID
+such as `smart-model`, then add model IDs supported by the caller's provider.
+Suggestions come from recent request history. Drag rows or use the arrows to
+put your preferred model first. Clients send `"model": "smart-model"` in their
+usual JSON request. An alias takes precedence over a physical ID with the
+same name. Avoid collisions. Allowlisting the alias on a TokenRing key grants
+access through that alias to every model in its list.
+
+Each model uses the existing key selection strategy and attempt limit.
+A missing model (404), server failure (5xx), network error or timeout can
+trigger fallback. A 401, 403 or 429 pauses the affected key across models.
+Other client errors pass through. Once streaming starts, a failed stream
+ends without replay. Set the upstream deadline with the total possible
+number of attempts in mind.
+
+By default, one failed model request pauses that candidate for five minutes.
+Health is tracked per alias, provider and candidate. The next eligible
+request tests recovery. There are no scheduled probe calls. A disabled
+alias rejects requests. Removing it restores ordinary model forwarding.
+
+**Activity** shows one row per client request. Open it for the attempted
+model sequence. Charts use all matching rows in the selected window.
+**Overview** shows request or token shares by requested model, final
+upstream key and TokenRing key. Click a legend name to filter Activity.
+
+On upgrade, existing disabled keys stay off. Review them manually. The old
+authentication disable switch is replaced by **Authentication cooldown**
+(1–86400 seconds, default 900). The SQLite migration runs on startup.

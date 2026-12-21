@@ -1,5 +1,5 @@
 import type {
-  Overview,
+  Overview, BucketPoint,
   Provider,
   RequestLog,
   RuntimeSettings,
@@ -17,7 +17,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
     credentials: 'same-origin',
     ...options,
@@ -96,7 +96,7 @@ export const api = {
     for (const [key, value] of Object.entries(params)) {
       if (value !== undefined && value !== '') search.set(key, String(value));
     }
-    return request<{ logs: RequestLog[]; nextCursor: number | null; models: string[] }>(
+    return request<{ timeseries:BucketPoint[]; bucketMs:number; logs: RequestLog[]; nextCursor: number | null; models: string[] }>(
       `/api/logs?${search.toString()}`,
     );
   },

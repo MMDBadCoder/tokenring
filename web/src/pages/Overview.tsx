@@ -1,3 +1,4 @@
+import {Shares} from '../components/Shares';
 import { Link } from 'react-router-dom';
 import { api } from '../lib/api';
 import { useResource } from '../lib/useResource';
@@ -177,6 +178,7 @@ export function Overview({ baseUrl }: { baseUrl: string }) {
           />
         </div>
 
+        <Shares data={data}/>
         <div className="grid grid-charts page-section">
           <div className="card">
             <div className="card-head">
@@ -356,7 +358,7 @@ export function Overview({ baseUrl }: { baseUrl: string }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.models.map((model) => (
+                    {data.models.slice(0,8).map((model) => (
                       <tr key={model.id}>
                         <td className="mono">{model.id}</td>
                         <td className="num">{full(model.requests)}</td>

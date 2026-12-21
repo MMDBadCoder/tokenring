@@ -1,3 +1,4 @@
+import { acquire, routes } from './modelRoutes.js';
 import type { ServerResponse } from 'node:http';
 import type { Response } from 'undici';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -12,13 +13,7 @@ import { selectUpstreamKey } from './balancer.js';
 import { usageWindows } from './usageWindows.js';
 import { decryptSecret } from '../util/secrets.js';
 import { MINUTE } from '../util/time.js';
-import {
-  ProxyError,
-  forbidden,
-  rateLimited,
-  serviceUnavailable,
-  badGateway,
-} from './apiErrors.js';
+import { ProxyError, forbidden, rateLimited, serviceUnavailable, badGateway } from './apiErrors.js';
 import {
   SseUsageScanner,
   estimateTokensFromChars,
@@ -59,11 +54,7 @@ const UNAVAILABLE_MESSAGES: Record<string, string> = {
   daily_exhausted: 'Every upstream API key has reached its daily request limit.',
 };
 
-function assertVirtualKeyAllowed(
-  virtualKey: VirtualKeyRow,
-  model: string,
-  at: number,
-): void {
+function assertVirtualKeyAllowed(virtualKey: VirtualKeyRow, model: string, at: number): void {
   if (!virtualKey.enabled) {
     throw forbidden('This TokenRing key has been disabled.', 'key_disabled');
   }
@@ -136,8 +127,13 @@ function penaliseKey(
   settings: RuntimeSettings,
 ): void {
   const at = Date.now();
-  if (failure === 'auth_failed' && settings.disableOnAuthError) {
-    upstreamKeysRepo.disable(key.id, 'auth_failed', detail);
+  if (failure === 'auth_failed') {
+    upstreamKeysRepo.markFailure(
+      key.id,
+      at + settings.authCooldownSeconds * 1000,
+      'auth_failed',
+      detail,
+    );
     return;
   }
   if (failure === 'rate_limited') {
@@ -225,6 +221,7 @@ async function proxyRequest(
     tokenSource: 'none' as 'upstream' | 'estimated' | 'none',
     latencyMs: 0,
     ttfbMs: 0,
+    route: [] as string[],
     attempts: 0,
     errorKind: '',
     errorMessage: '',
@@ -237,6 +234,7 @@ async function proxyRequest(
   };
 
   const fail = (error: ProxyError): void => {
+    log.succeeded = false;
     log.statusCode = error.status;
     log.errorKind = error.code;
     log.errorMessage = error.message;
@@ -254,6 +252,10 @@ async function proxyRequest(
   }
   log.providerId = provider.id;
 
+  const aliases = routes();
+  const route = aliases.find((r) => r.name === inspected.model);
+  if (route && !route.enabled)
+    return fail(serviceUnavailable('Virtual model disabled.', 'model_disabled'));
   // The client's own body is reused verbatim on every retry.
   let outgoingBody = ctx.body;
   if (settings.injectUsageTracking && inspected.json) {
@@ -263,156 +265,221 @@ async function proxyRequest(
   usageWindows.recordRequest(ctx.virtualKey.id, requestAt);
   virtualKeysRepo.markUsed(ctx.virtualKey.id, requestAt);
 
-  const tried = new Set<string>();
   const waitDeadline = requestAt + settings.waitForCapacityMs;
   let lastAttempt: Attempt | null = null;
 
-  for (let attempt = 1; attempt <= settings.maxAttempts; attempt += 1) {
-    if (signal.aborted) return;
-    const candidates = upstreamKeysRepo.listUsable(provider.id);
-    let selection = selectUpstreamKey(candidates, settings.strategy, {
-      excluded: tried,
-      cursorKey: provider.id,
-    });
-
-    // Every key is saturated: hold the request briefly rather than failing it.
-    while (selection.kind === 'unavailable' && selection.reason !== 'no_keys') {
-      const now = Date.now();
-      const waitFor = Math.min(selection.readyAt - now, waitDeadline - now, 1000);
-      if (waitFor <= 0) break;
-      try {
-        await sleep(waitFor, undefined, { signal });
-      } catch {
-        return; // Client left while waiting for capacity.
-      }
-      selection = selectUpstreamKey(upstreamKeysRepo.listUsable(provider.id), settings.strategy, {
-        excluded: tried,
-        cursorKey: provider.id,
-      });
-    }
-
-    if (selection.kind === 'unavailable') {
-      // Fall back to reporting the last real upstream failure when there was one.
-      if (lastAttempt) {
-        fail(
-          badGateway(
-            `Upstream request failed (${lastAttempt.failure}) on every available key. ${lastAttempt.detail}`.trim(),
-            lastAttempt.failure,
-          ),
-        );
-        return;
-      }
-      const retryAfterMs = Number.isFinite(selection.readyAt)
-        ? Math.max(0, selection.readyAt - Date.now())
-        : MINUTE;
-      log.attempts = attempt - 1;
-      fail(
-        selection.reason === 'no_keys'
-          ? serviceUnavailable(UNAVAILABLE_MESSAGES.no_keys!, 'no_upstream_key')
-          : rateLimited(
-              `${UNAVAILABLE_MESSAGES[selection.reason] ?? 'The key pool is saturated.'} Try again shortly.`,
-              'pool_exhausted',
-              retryAfterMs,
-            ),
-      );
-      return;
-    }
-
-    const key = selection.capacity.key;
-    tried.add(key.id);
-    log.attempts = attempt;
-    log.upstreamKeyId = key.id;
-
-    const dispatchedAt = Date.now();
-    usageWindows.recordRequest(key.id, dispatchedAt);
-    upstreamKeysRepo.markUsed(key.id, dispatchedAt);
-
-    let result;
+  const models = route?.models ?? [inspected.model];
+  for (const model of models) {
+    const settle = route ? acquire(route, provider.id, model) : () => {};
+    if (!settle) continue;
+    let outcome: boolean | undefined;
+    const tried = new Set<string>();
+    if (route && outgoingBody)
+      outgoingBody = Buffer.from(JSON.stringify({ ...JSON.parse(outgoingBody.toString()), model }));
     try {
-      result = await dispatch({
-        baseUrl: provider.base_url,
-        path: ctx.path,
-        search: ctx.search,
-        method: ctx.method,
-        headers: ctx.headers,
-        body: outgoingBody,
-        secret: decryptSecret(key.secret_encrypted),
-        timeoutMs: settings.requestTimeoutMs,
-        signal,
-      });
-    } catch (error) {
-      if (signal.aborted) {
-        log.errorKind = 'client_disconnected';
+      for (let attempt = 1; attempt <= settings.maxAttempts; attempt += 1) {
+        if (signal.aborted) return;
+        const candidates = upstreamKeysRepo.listUsable(provider.id);
+        let selection = selectUpstreamKey(candidates, settings.strategy, {
+          excluded: tried,
+          cursorKey: provider.id,
+        });
+
+        // Every key is saturated: hold the request briefly rather than failing it.
+        while (selection.kind === 'unavailable' && selection.reason !== 'no_keys') {
+          const now = Date.now();
+          const waitFor = Math.min(selection.readyAt - now, waitDeadline - now, 1000);
+          if (waitFor <= 0) break;
+          try {
+            await sleep(waitFor, undefined, { signal });
+          } catch {
+            return; // Client left while waiting for capacity.
+          }
+          selection = selectUpstreamKey(
+            upstreamKeysRepo.listUsable(provider.id),
+            settings.strategy,
+            {
+              excluded: tried,
+              cursorKey: provider.id,
+            },
+          );
+        }
+
+        if (selection.kind === 'unavailable') {
+          if (route && outcome === false) break;
+          // Fall back to reporting the last real upstream failure when there was one.
+          if (lastAttempt) {
+            fail(
+              badGateway(
+                `Upstream request failed (${lastAttempt.failure}) on every available key. ${lastAttempt.detail}`.trim(),
+                lastAttempt.failure,
+              ),
+            );
+            return;
+          }
+          const retryAfterMs = Number.isFinite(selection.readyAt)
+            ? Math.max(0, selection.readyAt - Date.now())
+            : MINUTE;
+
+          fail(
+            selection.reason === 'no_keys'
+              ? serviceUnavailable(UNAVAILABLE_MESSAGES.no_keys!, 'no_upstream_key')
+              : rateLimited(
+                  `${UNAVAILABLE_MESSAGES[selection.reason] ?? 'The key pool is saturated.'} Try again shortly.`,
+                  'pool_exhausted',
+                  retryAfterMs,
+                ),
+          );
+          return;
+        }
+
+        const key = selection.capacity.key;
+        tried.add(key.id);
+        log.attempts++;
+        if (route) log.route.push(model);
+        log.upstreamKeyId = key.id;
+
+        const dispatchedAt = Date.now();
+        usageWindows.recordRequest(key.id, dispatchedAt);
+        upstreamKeysRepo.markUsed(key.id, dispatchedAt);
+
+        let result;
+        try {
+          result = await dispatch({
+            baseUrl: provider.base_url,
+            path: ctx.path,
+            search: ctx.search,
+            method: ctx.method,
+            headers: ctx.headers,
+            body: outgoingBody,
+            secret: decryptSecret(key.secret_encrypted),
+            timeoutMs: settings.requestTimeoutMs,
+            signal,
+          });
+        } catch (error) {
+          if (signal.aborted) {
+            log.errorKind = 'client_disconnected';
+            finish();
+            return;
+          }
+          const failure = classifyNetworkError(error);
+          const detail = error instanceof Error ? error.message : String(error);
+          outcome = false;
+          if (!route) penaliseKey(key, failure, detail, null, settings);
+          lastAttempt = { key, failure, detail };
+          continue;
+        }
+
+        const { response, ttfbMs, dispose } = result;
+        log.ttfbMs = ttfbMs;
+        const failure = classifyStatus(response.status);
+
+        if (route && response.status === 404) {
+          const detail = await readErrorDetail(response);
+          dispose();
+          if (signal.aborted) return;
+          outcome = false;
+          lastAttempt = { key, failure: 'upstream_error', detail };
+          break;
+        }
+        if (failure) {
+          const detail = await readErrorDetail(response);
+          dispose();
+          if (signal.aborted) return;
+          // A model outage must not remove the same keys from its fallbacks.
+          if (route && failure === 'upstream_error') outcome = false;
+          else
+            penaliseKey(
+              key,
+              failure,
+              detail,
+              parseRetryAfter(response.headers.get('retry-after')),
+              settings,
+            );
+          lastAttempt = { key, failure, detail };
+
+          if (route && outcome === false && attempt === settings.maxAttempts) break;
+          if (attempt < settings.maxAttempts) continue;
+
+          // Out of attempts: hand the upstream's own error back, unchanged.
+          log.statusCode = response.status;
+          log.errorKind = failure;
+          log.errorMessage = detail;
+          finish();
+          if (!res.headersSent) {
+            res.writeHead(response.status, {
+              'content-type': response.headers.get('content-type') ?? 'application/json',
+            });
+          }
+          res.end(detail);
+          return;
+        }
+
+        log.statusCode = response.status;
+        log.succeeded = response.status < 400;
+
+        try {
+          await deliver(response, res, {
+            aliases:
+              ctx.path === '/v1/models' && ctx.method === 'GET'
+                ? aliases
+                    .filter(
+                      (r) =>
+                        r.enabled &&
+                        (!ctx.virtualKey.allowed_models.trim() ||
+                          ctx.virtualKey.allowed_models
+                            .split(',')
+                            .map((s) => s.trim())
+                            .includes(r.name)),
+                    )
+                    .map((r) => r.name)
+                : [],
+            log,
+            settings,
+            inspected,
+            virtualKeyId: ctx.virtualKey.id,
+            upstreamKeyId: key.id,
+            requestAt,
+            dispatchedAt,
+          });
+          if (log.succeeded) {
+            upstreamKeysRepo.markSuccess(key.id, dispatchedAt);
+            outcome = true;
+          } else outcome = log.errorKind === 'stream_interrupted' ? false : undefined;
+        } catch (error) {
+          if (route && response.ok && !signal.aborted && !res.headersSent) {
+            outcome = false;
+            lastAttempt = {
+              key,
+              failure: classifyNetworkError(error),
+              detail: 'Response interrupted',
+            };
+            break;
+          }
+          log.succeeded = false;
+          log.errorKind = signal.aborted ? 'client_disconnected' : classifyNetworkError(error);
+          log.errorMessage = error instanceof Error ? error.message : String(error);
+          if (!signal.aborted) {
+            if (!res.headersSent) log.statusCode = 502;
+            sendError(res, badGateway('Upstream response interrupted.', log.errorKind));
+          }
+        } finally {
+          dispose();
+        }
         finish();
         return;
       }
-      const failure = classifyNetworkError(error);
-      const detail = error instanceof Error ? error.message : String(error);
-      penaliseKey(key, failure, detail, null, settings);
-      lastAttempt = { key, failure, detail };
-      continue;
-    }
-
-    const { response, ttfbMs, dispose } = result;
-    log.ttfbMs = ttfbMs;
-    const failure = classifyStatus(response.status);
-
-    if (failure) {
-      const detail = await readErrorDetail(response);
-      dispose();
-      if (signal.aborted) return;
-      penaliseKey(key, failure, detail, parseRetryAfter(response.headers.get('retry-after')), settings);
-      lastAttempt = { key, failure, detail };
-
-      if (attempt < settings.maxAttempts) continue;
-
-      // Out of attempts: hand the upstream's own error back, unchanged.
-      log.statusCode = response.status;
-      log.errorKind = failure;
-      log.errorMessage = detail;
-      finish();
-      if (!res.headersSent) {
-        res.writeHead(response.status, {
-          'content-type': response.headers.get('content-type') ?? 'application/json',
-        });
-      }
-      res.end(detail);
-      return;
-    }
-
-    upstreamKeysRepo.markSuccess(key.id);
-    log.statusCode = response.status;
-    log.succeeded = response.status < 400;
-
-    try {
-      await deliver(response, res, {
-        log,
-        settings,
-        inspected,
-        virtualKeyId: ctx.virtualKey.id,
-        upstreamKeyId: key.id,
-        requestAt,
-        dispatchedAt,
-      });
-    } catch (error) {
-      log.succeeded = false;
-      log.errorKind = signal.aborted ? 'client_disconnected' : classifyNetworkError(error);
-      log.errorMessage = error instanceof Error ? error.message : String(error);
-      if (!signal.aborted) {
-        if (!res.headersSent) log.statusCode = 502;
-        sendError(res, badGateway('Upstream response interrupted.', log.errorKind));
-      }
     } finally {
-      dispose();
-      finish();
+      settle(signal.aborted && log.errorKind !== 'stream_interrupted' ? undefined : outcome);
     }
-    return;
   }
+  if (route && !lastAttempt)
+    return fail(serviceUnavailable('All models are cooling down.', 'models_unavailable'));
 
   if (lastAttempt) {
     fail(
       badGateway(
-        `Upstream request failed (${lastAttempt.failure}) after ${settings.maxAttempts} attempts. ${lastAttempt.detail}`.trim(),
+        `Upstream request failed (${lastAttempt.failure}) after ${log.attempts} attempts. ${lastAttempt.detail}`.trim(),
         lastAttempt.failure,
       ),
     );
@@ -422,6 +489,7 @@ async function proxyRequest(
 }
 
 interface DeliverOptions {
+  aliases: string[];
   log: {
     promptTokens: number;
     completionTokens: number;
@@ -481,7 +549,21 @@ async function deliver(
   const isJson = contentType.includes('application/json');
 
   if (isJson && !isEventStream) {
-    const buffer = Buffer.from(await response.arrayBuffer());
+    let buffer = Buffer.from(await response.arrayBuffer());
+    if (options.aliases.length && response.ok) {
+      try {
+        const list = JSON.parse(buffer.toString());
+        if (Array.isArray(list.data)) {
+          for (const id of options.aliases) {
+            if (!list.data.some((m: { id: string }) => m.id === id))
+              list.data.push({ id, object: 'model', owned_by: 'tokenring', created: 0 });
+          }
+          buffer = Buffer.from(JSON.stringify(list));
+        }
+      } catch {
+        /* Preserve non-standard provider responses. */
+      }
+    }
     const usage = extractUsageFromJsonBody(buffer);
     if (usage) book(usage, 'upstream');
     else if (canEstimate) book(estimate(measureCompletionChars(buffer)), 'estimated');
@@ -516,9 +598,18 @@ async function deliver(
             res.off('close', onCloseDrain);
             res.off('error', onError);
           };
-          const onDrain = (): void => { cleanup(); resolve(); };
-          const onCloseDrain = (): void => { cleanup(); resolve(); };
-          const onError = (error: Error): void => { cleanup(); reject(error); };
+          const onDrain = (): void => {
+            cleanup();
+            resolve();
+          };
+          const onCloseDrain = (): void => {
+            cleanup();
+            resolve();
+          };
+          const onError = (error: Error): void => {
+            cleanup();
+            reject(error);
+          };
           res.once('drain', onDrain);
           res.once('close', onCloseDrain);
           res.once('error', onError);

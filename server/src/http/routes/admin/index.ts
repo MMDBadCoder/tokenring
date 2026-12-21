@@ -5,7 +5,7 @@ import { registerProviderRoutes } from './providers.js';
 import { registerUpstreamKeyRoutes } from './upstreamKeys.js';
 import { registerVirtualKeyRoutes } from './virtualKeys.js';
 import { registerInsightRoutes } from './insights.js';
-import { registerSettingsRoutes } from './settings.js';
+import { registerSettingsRoutes, registerModels } from './settings.js';
 
 export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
   // Sign-in endpoints stay open; everything else is behind the session cookie.
@@ -18,5 +18,6 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
     await scope.register(registerVirtualKeyRoutes);
     await scope.register(registerInsightRoutes);
     await scope.register(registerSettingsRoutes);
+    await scope.register(registerModels);
   });
 }

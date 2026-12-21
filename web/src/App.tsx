@@ -1,3 +1,4 @@
+import { VirtualModels } from "./pages/VirtualModels";
 import { useCallback, useEffect, useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 
@@ -54,6 +55,7 @@ export function App() {
         <Routes>
           <Route path="/" element={<Overview baseUrl={baseUrl} />} />
           <Route path="/upstream-keys" element={<UpstreamKeys onChanged={refreshCounts} />} />
+          <Route path="/models" element={<VirtualModels />} />
           <Route path="/keys" element={<VirtualKeys baseUrl={baseUrl} onChanged={refreshCounts} />} />
           <Route path="/activity" element={<Activity />} />
           <Route path="/settings" element={<Settings />} />

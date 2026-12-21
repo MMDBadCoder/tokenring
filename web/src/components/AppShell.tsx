@@ -20,6 +20,7 @@ const NAV = [
   { to: '/', label: 'Overview', icon: IconGauge, end: true, count: null },
   { to: '/upstream-keys', label: 'Upstream keys', icon: IconUpstream, end: false, count: 'upstreamKeys' },
   { to: '/keys', label: 'TokenRing keys', icon: IconKey, end: false, count: 'virtualKeys' },
+  { to: '/models', label: 'Virtual models', icon: IconGauge, end: false, count: null },
   { to: '/activity', label: 'Activity', icon: IconActivity, end: false, count: null },
   { to: '/settings', label: 'Settings', icon: IconSettings, end: false, count: null },
 ] as const;
