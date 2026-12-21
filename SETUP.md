@@ -539,6 +539,20 @@ not everyone's credentials.
 
 ### Upgrading
 
+For a **systemd user service**, sign in as the user who runs TokenRing and
+run these commands without `sudo`. The service restarts only if the build succeeds.
+
+```bash
+cd ~/tokenring &&
+git pull --rebase origin main &&
+npm ci &&
+npm run build &&
+systemctl --user restart tokenring &&
+systemctl --user status tokenring --no-pager
+```
+
+For a **system-wide systemd service**, run the following from the project directory.
+
 ```bash
 git pull
 npm install
